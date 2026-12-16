@@ -590,7 +590,6 @@ window.__ModuleLoader__.load({
               { value: 'stack', title: '一列' },
               { value: 'two', title: '两列' },
               { value: 'three', title: '三列' },
-              { value: 'wrap', title: '自动紧凑' },
               { value: 'icon', title: '图标显示' },
             ],
           },
@@ -1111,31 +1110,9 @@ window.__ModuleLoader__.load({
           '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelUnpin"]{display:none!important}',
         )
       }
-      if (values.panelLayout === 'wrap') {
-        // Content-sized chips that wrap greedily: two short names pack side by
-        // side while a long one takes what it needs. These selectors used to say
-        // `panelList > panelRow` - but the real DOM has a panelEntry wrapper in
-        // between, so not one of them matched and the mode fell back to a
-        // single column. Target the entry, reset the shipped wide row (which is
-        // width:100% and flex:1) and let the title decide the chip width.
-        rules.push(
-          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelList"]'
-            + '{flex-direction:row!important;flex-wrap:wrap!important;'
-            + 'column-gap:6px!important;row-gap:2px!important}',
-          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelEntry"]'
-            + '{flex:0 0 auto!important;width:auto!important;min-width:0!important;'
-            + 'max-width:100%!important}',
-          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelEntry"] > :first-child'
-            + '{flex:0 0 auto!important;min-width:0!important}',
-          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelRow"]'
-            + '{width:auto!important;min-width:0!important}',
-          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelTrailing"]'
-            + '{min-width:0!important}',
-        )
-      }
       if (values.panelOrder.length > 0) {
         // The user's arrangement becomes the real order, and the More launcher
-        // keeps trailing it. `!important` beats the wrap-mode rule above.
+        // keeps trailing it.
         const ordered = orderedPanelEntries()
         ordered.forEach((entry, index) => {
           rules.push(`[class*="_panelEntry"]:has([${PANEL_ATTR}="${entry.id}"]){order:${index + 1}!important}`)
