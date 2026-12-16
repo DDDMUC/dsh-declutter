@@ -51,7 +51,7 @@ window.__ModuleLoader__.load({
     const react = require('react')
 
     const NS = 'dsh-declutter'
-    const VERSION = '0.2.6'
+    const VERSION = '0.2.7'
     const ROUTE_PREFIX = '/dsh-declutter'
     // Same cadence the sibling plugins use for transcript polling.
     const REFRESH_INTERVAL_MS = 3000
@@ -1070,18 +1070,37 @@ window.__ModuleLoader__.load({
         )
       }
       if (values.panelLayout === 'icon') {
-        // Icons only: the label is dropped, rows shrink to their glyph, and the
-        // list packs them side by side. The unpin control is hidden too, or it
-        // would show up as a second glyph per entry.
+        // Icon tiles in an even grid. The old rule only hid the title and let the
+        // rows shrink: the shipped wide-row CSS still gave `panelTrailing` its
+        // `min-width:31px`, so each "icon" was a 63x32 pill whose glyph sat off
+        // centre, and the 3-per-row wrap was ragged. Now a tile is square, the glyph
+        // is centred, the empty trailing is gone, and the active tile gets the brand
+        // colour (the language of an activity bar). Hovering a tile also names it.
         rules.push(
           '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelList"]'
-            + '{flex-direction:row!important;flex-wrap:wrap!important;gap:4px!important}',
+            + '{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(44px,1fr))!important;'
+            + 'gap:6px!important}',
           '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelEntry"]'
-            + '{flex:0 0 auto!important;width:auto!important;min-width:0!important;max-width:100%}',
+            + '{flex:none!important;width:auto!important;min-width:0!important;max-width:100%!important;'
+            + 'border-inline:0!important}',
           '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelTitle"]{display:none!important}',
+          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelTrailing"]{display:none!important}',
           '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelRow"]'
-            + '{width:auto!important;min-width:0!important;padding-left:8px!important;'
-            + 'padding-right:8px!important;justify-content:center!important;gap:0!important}',
+            + '{box-sizing:border-box!important;position:relative!important;width:100%!important;'
+            + 'min-width:0!important;min-height:0!important;aspect-ratio:1/1!important;padding:0!important;'
+            + 'justify-content:center!important;gap:0!important}',
+          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelGlyph"]'
+            + '{width:20px!important;height:20px!important}',
+          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelGlyph"] svg'
+            + '{width:18px!important;height:18px!important}',
+          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelEntryActive"] [class*="_panelGlyph"]'
+            + '{color:var(--dsw-alias-state-business-primary)}',
+          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelRow"]:hover::after,'
+          + '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelRow"]:focus-visible::after'
+            + '{content:attr(aria-label);position:absolute;left:50%;top:100%;transform:translate(-50%,2px);'
+            + 'padding:2px 6px;border-radius:6px;background:var(--dsw-alias-bg-overlay,#fff);'
+            + 'color:var(--dsw-alias-label-primary);font-size:11px;line-height:16px;white-space:nowrap;'
+            + 'border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.15));z-index:30;pointer-events:none}',
           '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelUnpin"]{display:none!important}',
         )
       }
