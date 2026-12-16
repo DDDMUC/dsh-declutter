@@ -1058,15 +1058,22 @@ window.__ModuleLoader__.load({
         )
       }
       if (values.panelLayout === 'three') {
-        // Three fixed columns: same idea as the two-column grid, one more lane.
-        // Long labels keep the shipped ellipsis, and rows still line up.
+        // Three fixed columns. Each column is only ~93px at the 280px sidebar, so
+        // the shipped wide row no longer fits: the empty panelTrailing still asks
+        // for min-width:31px, leaving ~26px for the title - one character. Drop
+        // the empty trailing, tighten padding/gap and use a 12px label so a
+        // five-character name (上下文洞察) still fits.
         rules.push(
           '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelList"]'
             + '{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px}',
           '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelEntry"]'
             + '{width:auto!important;min-width:0!important;max-width:100%}',
           '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelRow"]'
-            + '{padding-left:6px!important;padding-right:6px!important}',
+            + '{padding-left:4px!important;padding-right:4px!important;gap:4px!important}',
+          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelTitle"]'
+            + '{font-size:12px!important;line-height:18px!important}',
+          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelTrailing"]'
+            + '{display:none!important}',
         )
       }
       if (values.panelLayout === 'icon') {
@@ -1105,21 +1112,25 @@ window.__ModuleLoader__.load({
         )
       }
       if (values.panelLayout === 'wrap') {
-        // Content-sized chips that wrap greedily, not fixed columns: two short
-        // names (插件 / 鱼塘) pack three or four to a line while a long one
-        // (自动化任务) takes what it needs, and nothing is ever truncated. Fixed
-        // `grid-template-columns` cannot do this — every column shares one width.
+        // Content-sized chips that wrap greedily: two short names pack side by
+        // side while a long one takes what it needs. These selectors used to say
+        // `panelList > panelRow` - but the real DOM has a panelEntry wrapper in
+        // between, so not one of them matched and the mode fell back to a
+        // single column. Target the entry, reset the shipped wide row (which is
+        // width:100% and flex:1) and let the title decide the chip width.
         rules.push(
           '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelList"]'
             + '{flex-direction:row!important;flex-wrap:wrap!important;'
             + 'column-gap:6px!important;row-gap:2px!important}',
-          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelList"]'
-            + ' > [class*="_panelRow"]{flex:0 0 auto!important;width:auto!important;'
-            + 'max-width:100%}',
-          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelList"]'
-            + ' > button:nth-of-type(n+3){order:1}',
-          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelList"]'
-            + ' > [class*="_moreAnchor"]{order:0}',
+          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelEntry"]'
+            + '{flex:0 0 auto!important;width:auto!important;min-width:0!important;'
+            + 'max-width:100%!important}',
+          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelEntry"] > :first-child'
+            + '{flex:0 0 auto!important;min-width:0!important}',
+          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelRow"]'
+            + '{width:auto!important;min-width:0!important}',
+          '[class*="_root"]:not([class*="_collapsed"]) [class*="_panelTrailing"]'
+            + '{min-width:0!important}',
         )
       }
       if (values.panelOrder.length > 0) {
