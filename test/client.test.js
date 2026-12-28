@@ -314,3 +314,42 @@ test('a trajectory badge is re-applied after the virtual list rebuilds the row',
   assert.equal(rebuilt.row.querySelectorAll('[data-dshdc-badge]').length, 1)
   assert.equal(document.body.querySelectorAll('[data-dshdc-badge]').length, 1, 'no stacking')
 })
+
+
+test('poll backoff measures the awaited load (not zero) and detach uses clearTimeout', async () => {
+  const { api, window } = await loadClient()
+  const { DeclutterController } = api.__test
+  const c = new DeclutterController('session-00000000-0000-0000-0000-000000000001')
+  const timers = []
+  window.setTimeout = (fn, ms) => {
+    timers.push({ fn, ms })
+    return timers.length
+  }
+  let cleared = []
+  window.clearTimeout = (id) => cleared.push(id)
+  window.clearInterval = () => { throw new Error('detach must use clearTimeout on a setTimeout handle') }
+  const realNow = Date.now
+  let now = 100000
+  Date.now = () => now
+  try {
+    c.load = async () => {
+      await Promise.resolve()
+      now += 800
+    }
+    c.schedule = () => {}
+    c.attach()
+    await Promise.resolve()
+    await Promise.resolve()
+    assert.equal(timers.length, 1, 'attach schedules the first tick')
+    assert.equal(timers[0].ms, 3000)
+    now = 100000
+    await timers[0].fn()
+    assert.equal(timers.length, 2, 'the tick schedules the next one')
+    assert.equal(timers[1].ms, 3200, 'a load that took 800ms must produce a 3200ms delay (800*4)')
+    assert.equal(c.nextDelay, 3200)
+    c.detach()
+    assert.deepEqual(cleared, [2], 'detach clears the pending timeout handle')
+  } finally {
+    Date.now = realNow
+  }
+})

@@ -107,8 +107,18 @@ function eventsFromLive(session) {
   return undefined
 }
 
-/** Live-preferred read through the public query service. */
+/**
+ * Read the session's events, cheaply.
+ *
+ * A live Session already holds its frozen event snapshot, so that read costs no
+ * deserialisation. The query service (whose readSession maps every event through
+ * snapshotSessionEvent -> a fresh clone) is only for sessions that are not live:
+ * on a 22MB transcript, doing that on every poll was the remaining allocation
+ * source.
+ */
 async function readEvents(ctx, sessionId) {
+  const liveEvents = eventsFromLive(findLiveSession(ctx, sessionId))
+  if (liveEvents !== undefined) return liveEvents
   const query = ctx.get('sessionQuery')
   if (query && typeof query.readSession === 'function') {
     try {
@@ -179,11 +189,49 @@ function createReportStore() {
  * so a single heavy session used to start a fresh rebuild per poll and starve the
  * host (2026-11-23: 234 sockets, 2.4GB RSS, every request timed out).
  *
- * Two guards, both cheap: requests for one session share a single rebuild, and a
- * payload computed moments ago is handed back as-is.
+ * Three guards, all cheap: requests for one session share a single rebuild, a
+ * payload computed for the same session revision is handed back as-is (no log
+ * read at all), and payloads with an unknown revision fall back to a short TTL.
+ * The revision guard is the important one: the old 1.5s TTL was shorter than the
+ * browser's 3s poll, so every poll missed and re-read/deep-froze the whole log
+ * (observed as a ~22-25 MB/s allocation sawtooth on a 22MB transcript).
  */
-const STATE_TTL_MS = 1500
+const STATE_TTL_MS = 15000
 const STATE_CACHE_CAPACITY = 8
+
+/**
+ * A cheap change token for one session's event log. The caller can compare two
+ * tokens with ===. null means "could not be determined" (the caller then falls
+ * back to the TTL).
+ *
+ * For a live session its next seq is the exact event count and changes on every
+ * append (no disk read, no decompression). For a stored session the persistence
+ * stat's revision is the backend's change token; stat does not decode the log.
+ *
+ * @param ctx - cordis context.
+ * @param sessionId - normalized session id.
+ * @returns a string token, or null.
+ */
+async function sessionChangeToken(ctx, sessionId) {
+  try {
+    const live = findLiveSession(ctx, sessionId)
+    if (live !== undefined && live !== null && typeof live.seq === 'number') return 'live:' + live.seq
+  } catch {
+    // fall through to the persistence revision
+  }
+  try {
+    const persistence = ctx.get('sessionPersistence')
+    if (persistence && typeof persistence.stat === 'function') {
+      const snapshot = await persistence.stat(sessionId)
+      if (snapshot && typeof snapshot === 'object') {
+        return 'stat:' + String(snapshot.revision ?? '') + ':' + String(snapshot.eventCount ?? '')
+      }
+    }
+  } catch {
+    // unknown token: let the TTL guard answer
+  }
+  return null
+}
 
 function createStateCache() {
   const cache = new Map()
@@ -192,17 +240,21 @@ function createStateCache() {
     /**
      * @param sessionId - normalized session id.
      * @param build - async producer of the /state body, without the outer ok.
+     * @param token - sessionChangeToken() for this request, or null.
      * @returns the body, fresh or shared.
      */
-    async get(sessionId, build) {
+    async get(sessionId, build, token = null) {
       const hit = cache.get(sessionId)
-      if (hit !== undefined && Date.now() - hit.at < STATE_TTL_MS) return hit.body
+      if (hit !== undefined) {
+        if (token !== null && hit.token === token) return hit.body
+        if (token === null && Date.now() - hit.at < STATE_TTL_MS) return hit.body
+      }
       const pending = inflight.get(sessionId)
       if (pending !== undefined) return pending
       const job = (async () => {
         const body = await build()
         cache.delete(sessionId)
-        cache.set(sessionId, { at: Date.now(), body })
+        cache.set(sessionId, { at: Date.now(), token, body })
         while (cache.size > STATE_CACHE_CAPACITY) {
           const oldest = cache.keys().next()
           if (oldest.done) break
@@ -399,7 +451,8 @@ export function apply(ctx, config = {}) {
           }
           try {
             const sessionId = requireSessionId(sessionIdFromQuery(req.url))
-            const body = await stateCache.get(sessionId, () => stateOf(ctx, sessionId, reports, resolved))
+            const token = await sessionChangeToken(ctx, sessionId)
+            const body = await stateCache.get(sessionId, () => stateOf(ctx, sessionId, reports, resolved), token)
             sendJson(res, 200, { ok: true, ...body })
           } catch (error) {
             failure(res, error)

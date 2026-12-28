@@ -51,7 +51,7 @@ window.__ModuleLoader__.load({
     const react = require('react')
 
     const NS = 'dsh-declutter'
-    const VERSION = '0.2.8'
+    const VERSION = '0.2.9'
     const ROUTE_PREFIX = '/dsh-declutter'
     // Same cadence the sibling plugins use for transcript polling.
     const REFRESH_INTERVAL_MS = 3000
@@ -427,15 +427,16 @@ window.__ModuleLoader__.load({
 
       attach() {
         this.detached = false
-        const kick = () => {
-          this.load()
-            .then(() => this.schedule())
-            .catch((error) => {
-              this.loadError = String((error && error.message) || error)
-            })
+        const runOnce = async () => {
+          try {
+            await this.load()
+            if (!this.detached) this.schedule()
+          } catch (error) {
+            this.loadError = String((error && error.message) || error)
+          }
         }
-        kick()
-        const tick = () => {
+        runOnce()
+        const tick = async () => {
           if (this.detached) return
           // Polling an off-screen tab is pure cost; resume on the next visible tick.
           if (typeof document !== 'undefined' && document.hidden === true) {
@@ -443,9 +444,12 @@ window.__ModuleLoader__.load({
             return
           }
           const startedAt = Date.now()
-          kick()
+          await runOnce()
+          if (this.detached) return
           // Back off when a rebuild is slow, never past the ceiling, and drop back
-          // to the base interval as soon as it is fast again.
+          // to the base interval as soon as it is fast again. The elapsed time must
+          // be measured after the load settles: kick() used to be fired without an
+          // await, so elapsed was always 0 and the backoff never engaged.
           const elapsed = Date.now() - startedAt
           this.nextDelay = Math.min(Math.max(REFRESH_INTERVAL_MS, elapsed * 4), REFRESH_MAX_MS)
           this.timer = window.setTimeout(tick, this.nextDelay)
@@ -477,7 +481,7 @@ window.__ModuleLoader__.load({
           this.observer = null
         }
         if (this.timer !== null) {
-          window.clearInterval(this.timer)
+          window.clearTimeout(this.timer)
           this.timer = null
         }
       }

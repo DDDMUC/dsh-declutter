@@ -39,6 +39,7 @@ function mount(options = {}) {
       if (service === 'sessionQuery') {
         return { readSession }
       }
+      if (options.services !== undefined && Object.prototype.hasOwnProperty.call(options.services, service)) return options.services[service]
       return undefined
     },
   }
@@ -392,4 +393,54 @@ test('the host half exposes no way to write a session event', async () => {
   for (const forbidden of ['.append(', 'surfaceOp']) {
     assert.equal(client.includes(forbidden), false, 'src/client.js must not reference ' + forbidden + ' in code')
   }
+})
+
+
+// --- revision change token ---------------------------------------------------
+
+test('the same session revision keeps being served from cache past the old 1.5s TTL', async () => {
+  let reads = 0
+  let revision = 'r1'
+  const routes = mount({
+    readSession: async () => {
+      reads += 1
+      return { events: sameTurnRecovered }
+    },
+    services: { sessionPersistence: { stat: async () => ({ revision, eventCount: 10 }) } },
+  })
+  await call(routes, '/dsh-declutter/state', { url: STATE_URL })
+  assert.equal(reads, 1)
+  const realNow = Date.now
+  Date.now = () => realNow() + 20000
+  try {
+    await call(routes, '/dsh-declutter/state', { url: STATE_URL })
+    assert.equal(reads, 1, 'an unchanged revision must not re-read the log, no matter how long ago it was built')
+  } finally {
+    Date.now = realNow
+  }
+  revision = 'r2'
+  await call(routes, '/dsh-declutter/state', { url: STATE_URL })
+  assert.equal(reads, 2, 'a changed revision must rebuild')
+})
+
+test('a live session snapshot is preferred over sessionQuery.readSession', async () => {
+  let reads = 0
+  let seq = 3
+  const live = { seq, snapshotEvents: () => sameTurnRecovered }
+  const routes = mount({
+    readSession: async () => {
+      reads += 1
+      return { events: sameTurnRecovered }
+    },
+    services: {
+      sessions: { get: () => live },
+      sessionPersistence: { stat: async () => ({ revision: 's', eventCount: seq }) },
+    },
+  })
+  const first = await call(routes, '/dsh-declutter/state', { url: STATE_URL })
+  assert.equal(first.statusCode, 200)
+  assert.equal(reads, 0, 'a live session has its frozen snapshot in memory; no query read is needed')
+  live.seq = 4
+  await call(routes, '/dsh-declutter/state', { url: STATE_URL })
+  assert.equal(reads, 0)
 })
