@@ -51,7 +51,7 @@ window.__ModuleLoader__.load({
     const react = require('react')
 
     const NS = 'dsh-declutter'
-    const VERSION = '0.2.9'
+    const VERSION = '0.2.10'
     const ROUTE_PREFIX = '/dsh-declutter'
     // Same cadence the sibling plugins use for transcript polling.
     const REFRESH_INTERVAL_MS = 3000
@@ -743,7 +743,12 @@ window.__ModuleLoader__.load({
       for (const preset of MENU_PRESETS) {
         if (!menuState.hidden.includes(preset.key)) continue
         for (const aria of preset.aria) {
-          rules.push(`[role="menuitem"][aria-keyshortcuts="${aria}"]{display:none!important}`)
+          // Scope the CSS to menus our own context-menu system rendered
+          // (they carry data-context-menu). A plain role=menu in another
+          // plugin must never be matched by a bare menuitem rule.
+          rules.push(
+            `[data-context-menu] [role="menuitem"][aria-keyshortcuts="${aria}"]{display:none!important}`,
+          )
         }
       }
       return rules
@@ -807,10 +812,23 @@ window.__ModuleLoader__.load({
       return MENU_PRESETS.some((one) => one.rule.test(text))
     }
 
+    /**
+     * True only for a menu the product's context-menu system rendered. Such a
+     * menu carries `data-context-menu` (the Menu primitive sets it when
+     * contextual is true). A plugin menu that merely follows the ARIA shape
+     * ([role="menu"] > [role="menuitem"]) does not.
+     */
+    function isOfficialContextMenu(root) {
+      if (root === null || root === undefined) return false
+      if (typeof root.closest !== 'function') return false
+      return root.closest('[data-context-menu]') !== null
+    }
+
     function menuSweep() {
       // `[role="menuitem"]` is used by every menu on the desktop — the system
-      // "open with" list included. A menu only counts when it carries a shipped
-      // Session action, so unrelated lists are never read and never recorded.
+      // "open with" list included. Only the product's own context menus count:
+      // third-party menus can use the same ARIA roles and even the same labels
+      // ("重命名"), but must never be modified.
       const groups = new Map()
       for (const item of document.querySelectorAll('[role="menuitem"]')) {
         const root = item.closest('[role="menu"]') || item.parentElement
@@ -820,7 +838,8 @@ window.__ModuleLoader__.load({
         else list.push(item)
       }
       let added = false
-      for (const items of groups.values()) {
+      for (const [root, items] of groups) {
+        if (!isOfficialContextMenu(root)) continue
         if (!items.some((item) => isSessionMenuItem(item))) continue
         for (const item of items) {
           // A marked node was already handled in this batch. The next menu open
@@ -834,6 +853,10 @@ window.__ModuleLoader__.load({
             menuState.seen.push({ key, accel: item.getAttribute('aria-keyshortcuts') || '' })
             added = true
           }
+          // The hidden switches are for the official Session menu only. A menu
+          // that was not opened from a Session row (workspace menu, plugin
+          // menu, any list) must stay untouched even when a row is named 重命名.
+          if (!menuFromSessionRow) continue
           if (!menuState.hidden.includes(key)) continue
           item.setAttribute(MENU_HIDDEN_ATTR, '')
           item.style.display = 'none'
@@ -2181,6 +2204,17 @@ window.__ModuleLoader__.load({
 
       sidebarApply(ctx)
       sidebarSettingsCard = SettingsCard
+
+      // Test-only handles for the menu sweep (it lives inside this closure).
+      if (exports.__test !== undefined) {
+        Object.assign(exports.__test, {
+          menuSweep,
+          menuCssRules,
+          menuTestState: () => menuState,
+          menuTestSetState: (next) => { menuState = next },
+          menuTestSetFromSessionRow: (value) => { menuFromSessionRow = value },
+        })
+      }
     }
     // ==== end sidebar half ===================================================
 

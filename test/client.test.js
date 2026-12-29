@@ -353,3 +353,107 @@ test('poll backoff measures the awaited load (not zero) and detach uses clearTim
     Date.now = realNow
   }
 })
+
+
+// --- menu hiding is scoped to the official Session context menu ---
+
+function fakeSidebarCtx() {
+  const disposers = []
+  const keep = (fn) => {
+    try {
+      const d = fn()
+      if (typeof d === 'function') disposers.push(d)
+    } catch {}
+  }
+  const ctx = {
+    effect(fn) {
+      keep(fn)
+      return () => {}
+    },
+    get() {
+      return undefined
+    },
+    slots: {
+      entriesOfSlot: () => [],
+      subscribe: () => () => {},
+      inject: (name, fn) => keep(fn),
+      register: () => () => {},
+    },
+    locale: { register: () => () => {}, subscribe: () => () => {} },
+  }
+  return {
+    ctx,
+    dispose() {
+      for (const d of disposers.reverse()) {
+        try {
+          d()
+        } catch {}
+      }
+    },
+  }
+}
+
+function menuFixture(document, attrs, label, shortcut) {
+  const root = document.createElement('div')
+  root.setAttribute('role', 'menu')
+  for (const [key, value] of Object.entries(attrs)) root.setAttribute(key, value)
+  const item = document.createElement('button')
+  item.setAttribute('role', 'menuitem')
+  if (shortcut !== undefined) item.setAttribute('aria-keyshortcuts', shortcut)
+  item.textContent = label
+  item.style = {}
+  root.appendChild(item)
+  document.body.appendChild(root)
+  return item
+}
+
+test('menu hiding ignores third-party role=menu items named 重命名 but still hides the official session menu', async () => {
+  const { api, document } = await loadClient()
+  document.addEventListener = () => {}
+  document.removeEventListener = () => {}
+  const fake = fakeSidebarCtx()
+  api.apply(fake.ctx)
+  const tst = api.__test
+
+  const official = menuFixture(document, { 'data-context-menu': '' }, '重命名', 'Control+Alt+G')
+  const thirdParty = menuFixture(document, {}, '重命名')
+
+  tst.menuTestSetState({ hidden: ['重命名'], seen: [] })
+  tst.menuTestSetFromSessionRow(true)
+  tst.menuSweep()
+
+  assert.equal(official.hasAttribute('data-dsd-menu-hidden'), true, 'official Session menu row must be hidden')
+  assert.equal(official.style.display, 'none')
+  assert.equal(thirdParty.hasAttribute('data-dsd-menu-hidden'), false, 'third-party menu row must not be marked')
+  assert.notEqual(thirdParty.style.display, 'none')
+  fake.dispose()
+})
+
+test('an official context menu not opened from a Session row is left unhidden', async () => {
+  const { api, document } = await loadClient()
+  document.addEventListener = () => {}
+  document.removeEventListener = () => {}
+  const fake = fakeSidebarCtx()
+  api.apply(fake.ctx)
+  const tst = api.__test
+
+  const official = menuFixture(document, { 'data-context-menu': '' }, '重命名')
+  tst.menuTestSetState({ hidden: ['重命名'], seen: [] })
+  tst.menuTestSetFromSessionRow(false)
+  tst.menuSweep()
+  assert.equal(official.hasAttribute('data-dsd-menu-hidden'), false)
+  fake.dispose()
+})
+
+test('menu CSS rules are scoped to data-context-menu', async () => {
+  const { api, document } = await loadClient()
+  document.addEventListener = () => {}
+  document.removeEventListener = () => {}
+  const fake = fakeSidebarCtx()
+  api.apply(fake.ctx)
+  api.__test.menuTestSetState({ hidden: ['重命名'], seen: [] })
+  const css = api.__test.menuCssRules().join('\n')
+  assert.ok(css.includes('[data-context-menu] [role="menuitem"][aria-keyshortcuts='), 'the rule must be scoped')
+  assert.equal(/^\[role="menuitem"\]/m.test(css), false, 'no bare global menuitem rule')
+  fake.dispose()
+})
