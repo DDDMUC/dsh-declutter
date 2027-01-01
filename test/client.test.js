@@ -457,3 +457,120 @@ test('menu CSS rules are scoped to data-context-menu', async () => {
   assert.equal(/^\[role="menuitem"\]/m.test(css), false, 'no bare global menuitem rule')
   fake.dispose()
 })
+
+// --- the official delete preset and aggregate-only default hiding -----------
+
+function withMenuStorage(initial, fn) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const store = new Map(Object.entries(initial ?? {}))
+  const fake = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => { store.set(key, String(value)) },
+    removeItem: (key) => { store.delete(key) },
+  }
+  Object.defineProperty(globalThis, 'localStorage', { value: fake, configurable: true, writable: true })
+  return Promise.resolve().then(() => fn(store)).finally(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+    else delete globalThis.localStorage
+  })
+}
+
+function menuWithItems(document, attrs, labels) {
+  const root = document.createElement('div')
+  root.setAttribute('role', 'menu')
+  for (const [key, value] of Object.entries(attrs)) root.setAttribute(key, value)
+  const items = {}
+  for (const label of labels) {
+    const item = document.createElement('button')
+    item.setAttribute('role', 'menuitem')
+    item.textContent = label
+    item.style = {}
+    root.appendChild(item)
+    items[label] = item
+  }
+  document.body.appendChild(root)
+  return items
+}
+
+test('official delete is an official preset, separate from the community 删除会话 row', async () => {
+  const { api, document } = await loadClient()
+  document.addEventListener = () => {}
+  document.removeEventListener = () => {}
+  const fake = fakeSidebarCtx()
+  try {
+    api.apply(fake.ctx)
+    const keys = api.__test.menuPresetKeys()
+    assert.equal(keys.includes('删除'), true, 'the official delete row belongs in the 官方 grid')
+    assert.equal(keys.includes('删除会话'), false, 'our own delete row stays a community row')
+  } finally {
+    fake.dispose()
+  }
+})
+
+test('the aggregate hides the official delete by default while standalone leaves it visible', async () => {
+  await withMenuStorage({}, async () => {
+    const { api, document } = await loadClient()
+    document.addEventListener = () => {}
+    document.removeEventListener = () => {}
+    const previous = globalThis.__DSH_BETTER_SIDEBAR_LEFT_VENDORED__
+    globalThis.__DSH_BETTER_SIDEBAR_LEFT_VENDORED__ = true
+    const fake = fakeSidebarCtx()
+    try {
+      api.apply(fake.ctx)
+      const tst = api.__test
+      tst.menuTestSetState({ hidden: [], seen: [], decided: [] })
+      assert.equal(tst.menuRowHidden('删除'), true, 'aggregate default hides the official delete')
+      assert.equal(tst.menuRowHidden('删除会话'), false, 'our own delete is not hidden by that default')
+
+      const items = menuWithItems(document, { 'data-context-menu': '' }, ['删除', '删除会话'])
+      tst.menuTestSetFromSessionRow(true)
+      tst.menuSweep()
+      assert.equal(items['删除'].hasAttribute('data-dsd-menu-hidden'), true, 'the official delete row is hidden')
+      assert.notEqual(items['删除会话'].style.display, 'none', 'our delete row stays visible')
+
+      delete globalThis.__DSH_BETTER_SIDEBAR_LEFT_VENDORED__
+      assert.equal(tst.menuRowHidden('删除'), false, 'standalone does not hide the official delete by default')
+
+      globalThis.__DSH_BETTER_SIDEBAR_LEFT_VENDORED__ = true
+      tst.menuTestSetState({ hidden: [], seen: [], decided: ['删除'] })
+      assert.equal(tst.menuRowHidden('删除'), false, 'an explicit toggle in the settings page overrides the default')
+    } finally {
+      if (previous === undefined) delete globalThis.__DSH_BETTER_SIDEBAR_LEFT_VENDORED__
+      else globalThis.__DSH_BETTER_SIDEBAR_LEFT_VENDORED__ = previous
+      fake.dispose()
+    }
+  })
+})
+
+test('a stored v2 menu state migrates to v3 and only the aggregate applies the delete default', async () => {
+  const v2 = JSON.stringify({
+    version: 2,
+    hidden: ['重命名'],
+    seen: [{ key: '删除', accel: '' }, { key: '删除会话', accel: '' }],
+  })
+  await withMenuStorage({ 'dsh-sidebar-declutter.menu': v2 }, async (store) => {
+    const { api } = await loadClient()
+    const previous = globalThis.__DSH_BETTER_SIDEBAR_LEFT_VENDORED__
+    globalThis.__DSH_BETTER_SIDEBAR_LEFT_VENDORED__ = true
+    const fake = fakeSidebarCtx()
+    try {
+      api.apply(fake.ctx)
+      const tst = api.__test
+      const saved = JSON.parse(store.get('dsh-sidebar-declutter.menu'))
+      assert.equal(saved.version, 3)
+      assert.deepEqual(saved.hidden, ['重命名'])
+      assert.deepEqual(saved.decided, [])
+      assert.deepEqual(saved.seen.map((one) => one.key), ['删除', '删除会话'], 'v2 seen rows survive the v3 migration')
+      assert.equal(tst.menuRowHidden('重命名'), true)
+      assert.equal(tst.menuRowHidden('删除'), true)
+      assert.equal(tst.menuRowHidden('删除会话'), false)
+
+      delete globalThis.__DSH_BETTER_SIDEBAR_LEFT_VENDORED__
+      assert.equal(tst.menuRowHidden('删除'), false, 'the same stored state in standalone does not hide it')
+    } finally {
+      if (previous === undefined) delete globalThis.__DSH_BETTER_SIDEBAR_LEFT_VENDORED__
+      else globalThis.__DSH_BETTER_SIDEBAR_LEFT_VENDORED__ = previous
+      fake.dispose()
+    }
+  })
+})

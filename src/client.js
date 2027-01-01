@@ -51,7 +51,7 @@ window.__ModuleLoader__.load({
     const react = require('react')
 
     const NS = 'dsh-declutter'
-    const VERSION = '0.2.10'
+    const VERSION = '0.2.11'
     const ROUTE_PREFIX = '/dsh-declutter'
     // Same cadence the sibling plugins use for transcript polling.
     const REFRESH_INTERVAL_MS = 3000
@@ -699,8 +699,12 @@ window.__ModuleLoader__.load({
     // what this build really renders. Nothing is hidden until it is ticked.
 
     const MENU_STORE_KEY = 'dsh-sidebar-declutter.menu'
-    const MENU_STORE_VERSION = 2
+    const MENU_STORE_VERSION = 3
     const MENU_HIDDEN_ATTR = 'data-dsd-menu-hidden'
+    /** Set by the aggregate bundle while its vendored components are mounted. */
+    const AGGREGATE_FLAG = '__DSH_BETTER_SIDEBAR_LEFT_VENDORED__'
+    /** Official rows the aggregate hides by default (its own component covers the feature). */
+    const AGGREGATE_DEFAULT_HIDDEN = ['删除']
 
     /**
      * The Session menu's shipped rows, listed up front so nothing has to be
@@ -726,6 +730,9 @@ window.__ModuleLoader__.load({
       // item fell through to discovery and showed up under 社区.
       { key: '标为未读', accel: '⇧⌘U', rule: /^(标为未读|Mark as unread)/, aria: ['Shift+Meta+U', 'Control+Shift+U'] },
       { key: '标为已读', accel: '⇧⌘U', rule: /^(标为已读|Mark as read)/, aria: ['Shift+Meta+U', 'Control+Shift+U'] },
+      // The product's own permanent-delete row (0.4.1+). Exact match: the
+      // community "删除会话" row from dsh-delete-session must stay separate.
+      { key: '删除', accel: '', rule: /^(删除|Delete)$/, aria: [] },
     ]
 
     /** Fold a stored/discovered label onto its official key when it matches. */
@@ -741,7 +748,7 @@ window.__ModuleLoader__.load({
     function menuCssRules() {
       const rules = []
       for (const preset of MENU_PRESETS) {
-        if (!menuState.hidden.includes(preset.key)) continue
+        if (!menuRowHidden(preset.key)) continue
         for (const aria of preset.aria) {
           // Scope the CSS to menus our own context-menu system rendered
           // (they carry data-context-menu). A plain role=menu in another
@@ -754,19 +761,51 @@ window.__ModuleLoader__.load({
       return rules
     }
 
-    /** @type {{ hidden: string[], seen: { key: string, accel: string }[] }} */
-    let menuState = { hidden: [], seen: [] }
+    /** @type {{ hidden: string[], seen: { key: string, accel: string }[], decided: string[] }} */
+    let menuState = { hidden: [], seen: [], decided: [] }
+
+    /** Whether this dsh-declutter runs vendored inside the aggregate bundle. */
+    function inAggregateBundle() {
+      try {
+        return globalThis[AGGREGATE_FLAG] === true
+      } catch {
+        return false
+      }
+    }
+
+    /**
+     * Whether one menu row is hidden right now. The aggregate hides the
+     * official delete by default because it ships its own delete component;
+     * the standalone plugin leaves that row visible. An explicit toggle in the
+     * settings page records the key in `decided` and wins in both modes.
+     */
+    function menuRowHidden(key) {
+      if (Array.isArray(menuState.hidden) && menuState.hidden.includes(key)) return true
+      if (!inAggregateBundle() || !AGGREGATE_DEFAULT_HIDDEN.includes(key)) return false
+      return !(Array.isArray(menuState.decided) && menuState.decided.includes(key))
+    }
+
+    /** Whether any row is hidden in the current mode (used to skip menu sweeps). */
+    function hasHiddenMenuRows() {
+      if (Array.isArray(menuState.hidden) && menuState.hidden.length > 0) return true
+      if (!inAggregateBundle()) return false
+      const decided = Array.isArray(menuState.decided) ? menuState.decided : []
+      return AGGREGATE_DEFAULT_HIDDEN.some((key) => !decided.includes(key))
+    }
 
     function readMenuState() {
       try {
         const parsed = JSON.parse(localStorage.getItem(MENU_STORE_KEY) || 'null')
-        if (!parsed) return
+        if (!parsed) {
+          menuState = { hidden: [], seen: [], decided: [] }
+          return
+        }
         const hidden = Array.isArray(parsed.hidden)
           ? [...new Set(parsed.hidden.filter((one) => typeof one === 'string').map(canonicalMenuKey))]
           : []
         // v1 recorded rows from every menu on the desktop — including the system
         // "open with" list — so its `seen` is thrown away, keeping the switches.
-        const seen = parsed.version === MENU_STORE_VERSION && Array.isArray(parsed.seen)
+        const seen = (parsed.version === MENU_STORE_VERSION || parsed.version === 2) && Array.isArray(parsed.seen)
           ? parsed.seen
               .filter((one) => one && typeof one.key === 'string')
               .reduce((list, one) => {
@@ -774,7 +813,10 @@ window.__ModuleLoader__.load({
                 return list.some((entry) => entry.key === key) ? list : [...list, { ...one, key }]
               }, [])
           : []
-        menuState = { hidden, seen }
+        const decided = parsed.version === MENU_STORE_VERSION && Array.isArray(parsed.decided)
+          ? [...new Set(parsed.decided.filter((one) => typeof one === 'string').map(canonicalMenuKey))]
+          : []
+        menuState = { hidden, seen, decided }
         if (parsed.version !== MENU_STORE_VERSION) writeMenuState()
       } catch {
         // Private mode: the switches still apply for this page.
@@ -785,7 +827,7 @@ window.__ModuleLoader__.load({
       try {
         localStorage.setItem(
           MENU_STORE_KEY,
-          JSON.stringify({ version: MENU_STORE_VERSION, hidden: menuState.hidden, seen: menuState.seen }),
+          JSON.stringify({ version: MENU_STORE_VERSION, hidden: menuState.hidden, seen: menuState.seen, decided: menuState.decided }),
         )
       } catch {
         // Same.
@@ -857,7 +899,7 @@ window.__ModuleLoader__.load({
           // that was not opened from a Session row (workspace menu, plugin
           // menu, any list) must stay untouched even when a row is named 重命名.
           if (!menuFromSessionRow) continue
-          if (!menuState.hidden.includes(key)) continue
+          if (!menuRowHidden(key)) continue
           item.setAttribute(MENU_HIDDEN_ATTR, '')
           item.style.display = 'none'
         }
@@ -932,7 +974,7 @@ window.__ModuleLoader__.load({
       // enforce makes menuSweep() a no-op: added stays false and every item
       // hits the hidden guard. Skip the four document-wide scans, the 400ms
       // watch and all timers -- this is the hot path on every ordinary click.
-      if (!fromSessionRow && !menuFromSessionRow && menuState.hidden.length === 0) return
+      if (!fromSessionRow && !menuFromSessionRow && !hasHiddenMenuRows()) return
       if (fromSessionRow) menuFromSessionRow = true
       menuSweep()
       menuWatchForMount()
@@ -954,7 +996,9 @@ window.__ModuleLoader__.load({
     function setMenuRowHidden(key, hide) {
       const next = menuState.hidden.filter((one) => one !== key)
       if (hide) next.push(key)
-      menuState = { ...menuState, hidden: next }
+      const decided = Array.isArray(menuState.decided) ? menuState.decided : []
+      const nextDecided = decided.includes(key) ? decided : [...decided, key]
+      menuState = { ...menuState, hidden: next, decided: nextDecided }
       writeMenuState()
       syncStyle()
       notify()
@@ -2004,7 +2048,7 @@ window.__ModuleLoader__.load({
             { key: one.key, className: 'dhns-row' },
             h('input', {
               type: 'checkbox',
-              checked: menuState.hidden.includes(one.key),
+              checked: menuRowHidden(one.key),
               onChange: (event) => setMenuRowHidden(one.key, event.target.checked === true),
             }),
             h(
@@ -2210,6 +2254,9 @@ window.__ModuleLoader__.load({
         Object.assign(exports.__test, {
           menuSweep,
           menuCssRules,
+          menuRowHidden,
+          hasHiddenMenuRows,
+          menuPresetKeys: () => MENU_PRESETS.map((one) => one.key),
           menuTestState: () => menuState,
           menuTestSetState: (next) => { menuState = next },
           menuTestSetFromSessionRow: (value) => { menuFromSessionRow = value },
